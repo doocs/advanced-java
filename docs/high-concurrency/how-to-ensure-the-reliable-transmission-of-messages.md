@@ -198,7 +198,7 @@ Master 节点挂了怎么办？Master 节点挂了之后 DLedger 登场
 
 -   接管 MQ 的 commitLog
 -   选举从节点
--   文件复制 uncommited 状态 多半从节点收到之后改为 commited
+-   文件复制 uncommitted 状态 多半从节点收到之后改为 committed
 
 #### 消费者消费 MQ 如何保证不丢失？
 
