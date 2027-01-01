@@ -8,7 +8,7 @@ Hystrix 断路器有三种状态，分别是关闭（Closed）、打开（Open�
 
 1. `Closed` 断路器关闭：调用下游的请求正常通过
 1. `Open` 断路器打开：阻断对下游服务的调用，直接走 Fallback 逻辑
-1. `Half-Open` 断路器处于半开状态：[SleepWindowInMilliseconds](#circuitBreaker.sleepWindowInMilliseconds)
+1. `Half-Open` 断路器处于半开状态：[SleepWindowInMilliseconds](#circuitbreakersleepwindowinmilliseconds)
 
 ### [Enabled](https://github.com/Netflix/Hystrix/wiki/Configuration#circuitbreakerenabled)
 
@@ -28,7 +28,7 @@ HystrixCommandProperties.Setter()
 
 表示在一次统计的**时间滑动窗口中（这个参数也很重要，下面有说到）**，至少经过多少个请求，才可能触发断路，默认值 20。**经过 Hystrix 断路器的流量只有在超过了一定阈值后，才有可能触发断路。**比如说，要求在 10s 内经过断路器的流量必须达到 20 个，而实际经过断路器的请求有 19 个，即使这 19 个请求全都失败，也不会去判断要不要断路。
 
-### [circuitBreaker.errorThresholdPercentage](https://github.com/Netflix/Hystrix/wiki/Configuration#circuitBreaker.errorThresholdPercentage)
+### [circuitBreaker.errorThresholdPercentage](https://github.com/Netflix/Hystrix/wiki/Configuration#circuitbreakererrorthresholdpercentage)
 
 ```java
 HystrixCommandProperties.Setter()
