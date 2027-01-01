@@ -10,219 +10,101 @@
 
 #### 实现方式
 
-控制单位时间内的请求数量。
+固定窗口计数器把时间划分为长度相同的窗口，每个窗口最多放行指定数量的请求。下面的示例从创建计数器时开始计时，每秒最多放行 10 次。判断是否需要重置窗口、检查额度和计数要在同一把锁内完成。
 
 ```java
-
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 
 public class Counter {
-    /**
-     * 最大访问数量
-     */
     private final int limit = 10;
-    /**
-     * 访问时间差
-     */
-    private final long timeout = 1000;
-    /**
-     * 请求时间
-     */
-    private long time;
-    /**
-     * 当前计数器
-     */
-    private AtomicInteger reqCount = new AtomicInteger(0);
+    private final long window = TimeUnit.SECONDS.toNanos(1);
+    private long start = System.nanoTime();
+    private int count;
 
-    public boolean limit() {
-        long now = System.currentTimeMillis();
-        if (now < time + timeout) {
-            // 单位时间内
-            reqCount.addAndGet(1);
-            return reqCount.get() <= limit;
-        } else {
-            // 超出单位时间
-            time = now;
-            reqCount = new AtomicInteger(0);
-            return true;
+    public synchronized boolean limit() {
+        long elapsed = System.nanoTime() - start;
+        if (elapsed >= window) {
+            // 跳过已经结束的完整窗口，保留当前窗口的起点
+            start += elapsed / window * window;
+            count = 0;
         }
+        if (count >= limit) {
+            return false;
+        }
+        count++;
+        return true;
     }
 }
-
 ```
 
 劣势：
 
-假设在 00:01 时发生一个请求，在 00:01-00:58 之间不在发送请求，在 00:59 时发送剩下的所有请求 `n-1` (n 为限流请求数量)，在下一分钟的 00:01 发送 n 个请求，这样在 2 秒钟内请求到达了 `2n - 1` 个。
-
-设每分钟请求数量为 60 个，每秒可以处理 1 个请求，用户在 00:59 发送 60 个请求，在 01:00 发送 60 个请求 此时 2 秒钟有 120 个请求(每秒 60 个请求)，远远大于了每秒钟处理数量的阈值。
+假设计数器在整秒时重置。第一个窗口的最后 10 毫秒放行了 10 次请求，第二个窗口的前 10 毫秒又放行了 10 次。两个窗口都没有超限，但在这 20 毫秒内一共放行了 20 次请求。
 
 ### 滑动窗口
 
 #### 实现方式
 
-滑动窗口是对计数器方式的改进，增加一个时间粒度的度量单位，把一分钟分成若干等分(6 份，每份 10 秒)，在每一份上设置独立计数器，在 00:00-00:09 之间发生请求计数器累加 1。当等分数量越大限流统计就越详细。
+滑动窗口限制的是最近一段时间内的请求数。例如，要求最近 1 秒最多放行 10 次请求，可以把每次放行的时间存入队列。新请求到来时，先移除距今至少 1 秒的记录，再判断是否还有额度。被拒绝的请求不入队。
+
+下面用 `new TimeWindow(10, 1)` 表示这个限制，调用 `take()` 返回 `true` 表示放行。队列最多保留 `max` 条记录，无需后台线程清理。如果请求量很大，也可以把窗口分成若干个时间段，每段只保存一个计数器，用较低的时间精度换取更小的存储开销。
 
 ```java
-package com.example.demo1.service;
-
-import java.util.Iterator;
-import java.util.Random;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.stream.IntStream;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.concurrent.TimeUnit;
 
 public class TimeWindow {
-    private ConcurrentLinkedQueue<Long> queue = new ConcurrentLinkedQueue<Long>();
+    private final Deque<Long> queue = new ArrayDeque<>();
+    private final long window;
+    private final int max;
 
-    /**
-     * 间隔秒数
-     */
-    private int seconds;
-
-    /**
-     * 最大限流
-     */
-    private int max;
-
-    public TimeWindow(int max， int seconds) {
-        this.seconds = seconds;
+    public TimeWindow(int max, int seconds) {
+        if (max <= 0 || seconds <= 0) {
+            throw new IllegalArgumentException("max and seconds must be positive");
+        }
         this.max = max;
-
-        /**
-         * 永续线程执行清理queue 任务
-         */
-        new Thread(() -> {
-            while (true) {
-                try {
-                    // 等待 间隔秒数-1 执行清理操作
-                    Thread.sleep((seconds - 1) * 1000L);
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                }
-                clean();
-            }
-        }).start();
-
+        this.window = TimeUnit.SECONDS.toNanos(seconds);
     }
 
-    public static void main(String[] args) throws Exception {
-
-        final TimeWindow timeWindow = new TimeWindow(10， 1);
-
-        // 测试3个线程
-        IntStream.range(0， 3).forEach((i) -> {
-            new Thread(() -> {
-
-                while (true) {
-
-                    try {
-                        Thread.sleep(new Random().nextInt(20) * 100);
-                    } catch (InterruptedException e) {
-                        e.printStackTrace();
-                    }
-                    timeWindow.take();
-                }
-
-            }).start();
-
-        });
-
-    }
-
-    /**
-     * 获取令牌，并且添加时间
-     */
-    public void take() {
-
-        long start = System.currentTimeMillis();
-        try {
-
-            int size = sizeOfValid();
-            if (size > max) {
-                System.err.println("超限");
-
-            }
-            synchronized (queue) {
-                if (sizeOfValid() > max) {
-                    System.err.println("超限");
-                    System.err.println("queue中有 " + queue.size() + " 最大数量 " + max);
-                }
-                this.queue.offer(System.currentTimeMillis());
-            }
-            System.out.println("queue中有 " + queue.size() + " 最大数量 " + max);
-
+    public synchronized boolean take() {
+        long now = System.nanoTime();
+        while (!queue.isEmpty() && now - queue.peekFirst() >= window) {
+            queue.removeFirst();
         }
-
-    }
-
-    public int sizeOfValid() {
-        Iterator<Long> it = queue.iterator();
-        Long ms = System.currentTimeMillis() - seconds * 1000;
-        int count = 0;
-        while (it.hasNext()) {
-            long t = it.next();
-            if (t > ms) {
-                // 在当前的统计时间范围内
-                count++;
-            }
+        if (queue.size() >= max) {
+            return false;
         }
-
-        return count;
+        queue.addLast(now);
+        return true;
     }
-
-    /**
-     * 清理过期的时间
-     */
-    public void clean() {
-        Long c = System.currentTimeMillis() - seconds * 1000;
-
-        Long tl = null;
-        while ((tl = queue.peek()) != null && tl < c) {
-            System.out.println("清理数据");
-            queue.poll();
-        }
-    }
-
 }
-
 ```
 
 ### Leaky Bucket 漏桶
 
 #### 实现方式
 
-规定固定容量的桶，有水进入，有水流出。对于流进的水我们无法估计进来的数量、速度，对于流出的水我们可以控制速度。
+下面用漏桶判断请求能否入桶。桶初始为空，容量为 10，每过 100 毫秒漏出一个单位，桶满时拒绝新请求。这里的 `limit()` 只判断能否接收请求，实际按固定速率处理请求还需要消费者。
 
 ```java
-public class LeakBucket {
-    /**
-     * 时间
-     */
-    private long time;
-    /**
-     * 总量
-     */
-    private Double total;
-    /**
-     * 水流出去的速度
-     */
-    private Double rate;
-    /**
-     * 当前总量
-     */
-    private Double nowSize;
+import java.util.concurrent.TimeUnit;
 
-    public boolean limit() {
-        long now = System.currentTimeMillis();
-        nowSize = Math.max(0， (nowSize - (now - time) * rate));
-        time = now;
-        if ((nowSize + 1) < total) {
-            nowSize++;
-            return true;
-        } else {
+public class LeakBucket {
+    private final int capacity = 10;
+    private final long interval = TimeUnit.MILLISECONDS.toNanos(100);
+    private long last = System.nanoTime();
+    private int size;
+
+    public synchronized boolean limit() {
+        long leaked = (System.nanoTime() - last) / interval;
+        size = (int) Math.max(0, size - leaked);
+        last += leaked * interval;
+        if (size >= capacity) {
             return false;
         }
-
+        size++;
+        return true;
     }
 }
 ```
@@ -231,41 +113,27 @@ public class LeakBucket {
 
 #### 实现方式
 
-规定固定容量的桶， token 以固定速度往桶内填充， 当桶满时 token 不会被继续放入， 每过来一个请求把 token 从桶中移除， 如果桶中没有 token 不能请求。
+令牌桶以固定速率补充令牌，达到容量后不再累积。每次放行请求消耗一个令牌。下面的桶初始有 10 个令牌，每过 100 毫秒补充一个。和上面的漏桶一样，只推进完整的时间间隔，剩余时间留到下次计算。
 
 ```java
+import java.util.concurrent.TimeUnit;
+
 public class TokenBucket {
-    /**
-     * 时间
-     */
-    private long time;
-    /**
-     * 总量
-     */
-    private Double total;
-    /**
-     * token 放入速度
-     */
-    private Double rate;
-    /**
-     * 当前总量
-     */
-    private Double nowSize;
+    private final int capacity = 10;
+    private final long interval = TimeUnit.MILLISECONDS.toNanos(100);
+    private long last = System.nanoTime();
+    private int tokens = capacity;
 
-    public boolean limit() {
-        long now = System.currentTimeMillis();
-        nowSize = Math.min(total， nowSize + (now - time) * rate);
-        time = now;
-        if (nowSize < 1) {
-            // 桶里没有token
+    public synchronized boolean limit() {
+        long added = (System.nanoTime() - last) / interval;
+        tokens = (int) Math.min(capacity, tokens + added);
+        last += added * interval;
+        if (tokens == 0) {
             return false;
-        } else {
-            // 存在token
-            nowSize -= 1;
-            return true;
         }
+        tokens--;
+        return true;
     }
-
 }
 ```
 
