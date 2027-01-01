@@ -51,7 +51,7 @@ UUID.randomUUID().toString().replace("-", "") -> sfsdf23423rr234sfdaf
 snowflake 算法是 twitter 开源的分布式 id 生成算法，采用 Scala 语言实现，是把一个 64 位的 long 型的 id，1 个 bit 是不用的，用其中的 41 bits 作为毫秒数，用 10 bits 作为工作机器 id，12 bits 作为序列号。
 
 -   1 bit：不用，为啥呢？因为二进制里第一个 bit 为如果是 1，那么都是负数，但是我们生成的 id 都是正数，所以第一个 bit 统一都是 0。
--   41 bits：表示的是时间戳，单位是毫秒。41 bits 可以表示的数字多达 `2^41 - 1` ，也就是可以标识 `2^41 - 1` 个毫秒值，换算成年就是表示 69 年的时间。
+-   41 bits：记录当前时间与起始时间 `twepoch` 的毫秒差。取值范围是 `0` 到 `2^41 - 1`，共 `2^41` 个毫秒值，约可用 69 年。
 -   10 bits：记录工作机器 id，代表的是这个服务最多可以部署在 2^10 台机器上，也就是 1024 台机器。但是 10 bits 里 5 个 bits 代表机房 id，5 个 bits 代表机器 id。意思就是最多代表 `2^5` 个机房（32 个机房），每个机房里可以代表 `2^5` 个机器（32 台机器）。
 -   12 bits：这个是用来记录同一个毫秒内产生的不同 id，12 bits 可以代表的最大数字是 `2^12 - 1 = 4095` ，也就是说可以用这个 12 bits 代表的数字来区分**同一个毫秒内**的 4096 个（数字 0 到数字 4095）不同的 id。
 
@@ -66,9 +66,8 @@ public class IdWorker {
     private long datacenterId;
     private long sequence;
 
-    public IdWorker(long workerId, long datacenterId, long sequence) {
-        // sanity check for workerId
-        // 这儿不就检查了一下，要求就是你传递进来的机房id和机器id不能超过32，不能小于0
+    public IdWorker(long workerId, long datacenterId) {
+        // 机器 id 和机房 id 各占 5 bit，取值范围都是 0 到 31。
         if (workerId > maxWorkerId || workerId < 0) {
             throw new IllegalArgumentException(
                     String.format("worker Id can't be greater than %d or less than 0", maxWorkerId));
@@ -78,12 +77,11 @@ public class IdWorker {
                     String.format("datacenter Id can't be greater than %d or less than 0", maxDatacenterId));
         }
         System.out.printf(
-                "worker starting. timestamp left shift %d, datacenter id bits %d, worker id bits %d, sequence bits %d, workerid %d",
+                "worker starting. timestamp left shift %d, datacenter id bits %d, worker id bits %d, sequence bits %d, workerid %d%n",
                 timestampLeftShift, datacenterIdBits, workerIdBits, sequenceBits, workerId);
 
         this.workerId = workerId;
         this.datacenterId = datacenterId;
-        this.sequence = sequence;
     }
 
     private long twepoch = 1288834974657L;
@@ -91,10 +89,9 @@ public class IdWorker {
     private long workerIdBits = 5L;
     private long datacenterIdBits = 5L;
 
-    // 这个是二进制运算，就是 5 bit最多只能有31个数字，也就是说机器id最多只能是32以内
+    // 低 5 位全为 1，得到机器 id 的最大值 31。
     private long maxWorkerId = -1L ^ (-1L << workerIdBits);
 
-    // 这个是一个意思，就是 5 bit最多只能有31个数字，机房id最多只能是32以内
     private long maxDatacenterId = -1L ^ (-1L << datacenterIdBits);
     private long sequenceBits = 12L;
 
@@ -128,8 +125,7 @@ public class IdWorker {
         }
 
         if (lastTimestamp == timestamp) {
-            // 这个意思是说一个毫秒内最多只能有4096个数字
-            // 无论你传递多少进来，这个位运算保证始终就是在4096这个范围内，避免你自己传递个sequence超过了4096这个范围
+            // 同一毫秒内序列号从 0 递增到 4095，回到 0 时等待下一毫秒。
             sequence = (sequence + 1) & sequenceMask;
             if (sequence == 0) {
                 timestamp = tilNextMillis(lastTimestamp);
@@ -163,7 +159,7 @@ public class IdWorker {
 
     // ---------------测试---------------
     public static void main(String[] args) {
-        IdWorker worker = new IdWorker(1, 1, 1);
+        IdWorker worker = new IdWorker(1, 1);
         for (int i = 0; i < 30; i++) {
             System.out.println(worker.nextId());
         }
@@ -173,9 +169,9 @@ public class IdWorker {
 
 ```
 
-怎么说呢，大概这个意思吧，就是说 41 bit 是当前毫秒单位的一个时间戳，就这意思；然后 5 bit 是你传递进来的一个**机房** id（但是最大只能是 32 以内），另外 5 bit 是你传递进来的**机器** id（但是最大只能是 32 以内），剩下的那个 12 bit 序列号，就是如果跟你上次生成 id 的时间还在一个毫秒内，那么会把顺序给你累加，最多在 4096 个序号以内。
+以 `new IdWorker(1, 1)` 为例，机房 id 和机器 id 都是 1。每个毫秒内第一次调用 `nextId()` 时序列号为 0。若在同一毫秒内连续生成了 4096 个 id，第 4097 次调用就要等到下一毫秒，再从 0 开始。
 
-所以你自己利用这个工具类，自己搞一个服务，然后对每个机房的每个机器都初始化这么一个东西，刚开始这个机房的这个机器的序号就是 0。然后每次接收到一个请求，说这个机房的这个机器要生成一个 id，你就找到对应的 Worker 生成。
+同一对机房 id 和机器 id 应由一个 `IdWorker` 实例负责生成 id。`synchronized` 只对同一个实例上的调用互斥。若两个实例使用相同的机房 id 和机器 id，在同一毫秒内首次生成 id，两者的序列号都是 0，就会生成相同的 id。
 
 利用这个 snowflake 算法，你可以开发自己公司的服务，甚至对于机房 id 和机器 id，反正给你预留了 5 bit + 5 bit，你换成别的有业务含义的东西也可以的。
 
