@@ -47,7 +47,7 @@ class MedianFinder {
         int size2 = minHeap.size();
 
         return size1 == size2
-            ? (maxHeap.peek() + minHeap.peek()) * 1.0 / 2
+            ? ((long) maxHeap.peek() + minHeap.peek()) / 2.0
             : (size1 > size2 ? maxHeap.peek() : minHeap.peek());
     }
 }
